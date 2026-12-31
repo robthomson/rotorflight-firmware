@@ -135,6 +135,7 @@
 #include "pg/sbus_output.h"
 #include "pg/fbus_master.h"
 #include "pg/bus_servo.h"
+#include "pg/aux_name.h"
 #ifdef USE_SRXL2_ESC
 #include "pg/srxl2_esc.h"
 #endif
@@ -362,6 +363,11 @@ static void mspRebootFn(serialPort_t *serialPort)
 {
     UNUSED(serialPort);
 
+    // Last check before the reset, whichever path the request came on
+    if (ARMING_FLAG(ARMED)) {
+        return;
+    }
+
     switch (rebootMode) {
     case MSP_REBOOT_FIRMWARE:
         systemReset(RESET_NONE);
@@ -403,10 +409,6 @@ static void mspRebootFn(serialPort_t *serialPort)
 void mspReboot(dispatchEntry_t* self)
 {
     UNUSED(self);
-
-    if (ARMING_FLAG(ARMED)) {
-        return;
-    }
 
     mspRebootFn(NULL);
 }
@@ -743,7 +745,7 @@ static bool mspCommonProcessOutCommand(int16_t cmdMSP, sbuf_t *dst, mspPostProce
         uint32_t configurationProblems = 0;
 
 #if defined(USE_ACC)
-        if (!accHasBeenCalibrated()) {
+        if (sensors(SENSOR_ACC) && !accHasBeenCalibrated()) {
             configurationProblems |= BIT(PROBLEM_ACC_NEEDS_CALIBRATION);
         }
 #endif
@@ -1596,6 +1598,14 @@ static bool mspProcessOutCommand(int16_t cmdMSP, sbuf_t *dst)
         sbufWriteU8(dst, srxl2escConfig()->motor2_channel); // 0 = off, 2..32
         break;
 #endif
+
+    case MSP2_GET_AUX_CHANNEL_NAMES:
+        sbufWriteU8(dst, MAX_AUX_CHANNEL_COUNT);
+        sbufWriteU8(dst, AUX_CHANNEL_NAME_LENGTH);
+        for (int i = 0; i < MAX_AUX_CHANNEL_COUNT; i++) {
+            sbufWriteData(dst, auxChannelNames(i)->name, AUX_CHANNEL_NAME_LENGTH);
+        }
+        break;
 
 #ifdef USE_CRSF_SENSORS
     case MSP2_GET_CRSF_SENSORS_STATUS: {
@@ -2822,6 +2832,10 @@ static mspResult_e mspFcProcessOutCommandWithArg(mspDescriptor_t srcDesc, int16_
         }
         break;        
     case MSP_REBOOT:
+        if (ARMING_FLAG(ARMED)) {
+            return MSP_RESULT_ERROR;
+        }
+
         if (sbufBytesRemaining(src)) {
             rebootMode = sbufReadU8(src);
 
@@ -4686,6 +4700,17 @@ static mspResult_e mspCommonProcessInCommand(mspDescriptor_t srcDesc, int16_t cm
     }
 #endif
 
+    case MSP2_SET_AUX_CHANNEL_NAME: {
+        if (dataSize < 1 || dataSize > 1 + AUX_CHANNEL_NAME_LENGTH) {
+            return MSP_RESULT_ERROR;
+        }
+        const uint8_t channel = sbufReadU8(src);
+        if (!setAuxChannelName(channel, (const char *)sbufPtr(src), dataSize - 1)) {
+            return MSP_RESULT_ERROR;
+        }
+        break;
+    }
+
     case MSP_SET_BATTERY_PROFILE:
         {
             uint8_t index = sbufReadU8(src);
@@ -4867,8 +4892,13 @@ mspResult_e mspFcProcessCommand(mspDescriptor_t srcDesc, mspPacket_t *cmd, mspPa
     } else if ((ret = mspFcProcessOutCommandWithArg(srcDesc, cmdMSP, src, dst, mspPostProcessFn)) != MSP_RESULT_CMD_UNKNOWN) {
         /* ret */;
     } else if (cmdMSP == MSP_SET_PASSTHROUGH) {
-        mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
-        ret = MSP_RESULT_ACK;
+        // Passthrough disables the motors or blocks the main loop
+        if (ARMING_FLAG(ARMED)) {
+            ret = MSP_RESULT_ERROR;
+        } else {
+            mspFcSetPassthroughCommand(dst, src, mspPostProcessFn);
+            ret = MSP_RESULT_ACK;
+        }
 #ifdef USE_FLASHFS
     } else if (cmdMSP == MSP_DATAFLASH_READ) {
         mspFcDataFlashReadCommand(dst, src);

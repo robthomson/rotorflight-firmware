@@ -23,8 +23,9 @@ the APIs or flight performance.
 - GHOST, RX_PPM and RX_PARALLEL_PWM removed from unified targets to free flash (#514)
 - Tune advisor: in-flight rate-loop statistics per axis over MSP, for tuning advice on the radio (#523)
 - FrSky XACT servo programming over the F.Bus master link, ported from WingFlight (#518)
+- AUX channel names: up to 12 characters per AUX channel, to note what a switch is for; CLI `auxname <channel> <name>` (channel 1 is AUX1, `-` clears), kept by `diff` and `dump`
 - Goosky ESC telemetry protocol: `esc_sensor_protocol = GOOSKY` (16), an alias for `BLHELI32` since Goosky ESCs run AM32 firmware
-- New `SYSTEM_STATUS` (120; S.Port `0x5140`, CRSF `0x1230`) and `SYSTEM_CONFIG` (121; S.Port `0x5141`, CRSF `0x1231`) telemetry sensors pack FC status, governor and rescue state, profiles and config flags into two bitfields for radio dashboards; layout in `src/main/telemetry/status.h`. Existing sensors are unchanged. Both are added to the default `telemetry_sensors` (`PG_TELEMETRY_CONFIG` v8)
+- New `SYSTEM_STATUS` (120; S.Port `0x5140`, CRSF `0x1230`) and `SYSTEM_CONFIG` (121; S.Port `0x5141`, CRSF `0x1231`) telemetry sensors pack FC status, governor and rescue state, profiles, flight mode, the most critical arming disable reason and config flags into two bitfields for radio dashboards; layout in `src/main/telemetry/status.h`. Existing sensors are unchanged. Both are added to the default `telemetry_sensors` (`PG_TELEMETRY_CONFIG` v8)
 
 ## Bug Fixes
 
@@ -35,13 +36,21 @@ the APIs or flight performance.
 - FBUS/S.Port current sensor accumulates consumed capacity (#513)
 - Bus servo speed limit uses the real frame time; SBUS and F.Bus keep separate state (#515)
 - `MSP_COPY_PROFILE` reloads the correct rate profile (#520)
+- `MSP_SET_PASSTHROUGH` is answered with an error while armed; it disabled the motors (ESC modes) or blocked the main loop (serial modes)
 - `position_alt_source = DEFAULT` uses the GPS altitude: GPS-only boards no longer report an altitude of 0, and the armed baro drift correction against the GPS runs (#548)
 - CRSF custom telemetry `GPS_ALTITUDE` (0x1126) is sent in decimetres instead of centimetres (still S16), so it no longer stops at 327.67 m MSL; the range is now ±3276.7 m. Decoders must divide by 10 instead of 100 (#549)
 - `serialpassthrough`: dropping DTR now exits the passthrough on all MCUs with the `reset` option (#639), and only switches the pin when a PinIO is given; both keep working after USB re-enumerates
 - CRSF sensors GPS reaches the GPS: new `gps_provider = CRSF` (value 4) takes position, speed, course, altitude and satellites from the GPS frame of a sensor on a `CRSF_SENSORS` port; fix from 4 satellites, dropped after `crsf_sensors_timeout_ms` without a frame (#626)
+- `crsf_telemetry_link_rate = 0` acts as the default of 250; it stopped all CRSF telemetry and MSP over CRSF
+- The accelerometer has to be calibrated again once a change of `align_board_roll`, `align_board_pitch` or `align_board_yaw` takes effect; arming stays disabled (`NO_ACC_CAL`) until it is calibrated. This includes the board auto-align. Stored calibrations stay valid: if the alignment was changed after the last calibration, calibrate once, as the update cannot detect that. Going back to older firmware needs a new calibration, as the last value of `acc_calibration` now depends on the board alignment (#649)
 - `gpspassthrough` without a GPS UART (`gps_provider` MSP, FBUS or CRSF, or no GPS port) prints an error instead of crashing the board (#629)
+- CLI commands `aux`, `adjfunc`, `serial`, `vtx`, `led` and `color` handle missing arguments instead of reading from a NULL pointer; `aux`, `adjfunc`, `vtx` and `color` refuse a negative index. `flash_erase_sector` without a length erases one sector instead of crashing, and without an address it reports an error
 - `MSP_COPY_PROFILE` replies with an error when nothing is copied: a profile index the board does not have, a profile onto itself, or an unknown profile type. These were acknowledged before. A request shorter than three bytes is refused too (#563)
+- A setting set back to its value from before an in-flight adjustment is saved again; the save after the disarm left the change detection on the old settings, so the write was skipped and the adjusted value came back (#652)
 - BEC temperature (Blackbox `Tbec`, telemetry sensor `BEC_TEMP`, SRXL and SBUS2 ESC telemetry) is only reported when the ESC sends one, otherwise it is 0: Hobbywing V4 showed the capacitor, FLYROTOR the motor and the FrSky RPM sensor its second temperature there. `ESC1_TEMP2` still has these values (#654)
+- XDFLY, OMPHOBBY and ZTW ESC telemetry times out like the other ESC protocols: when the ESC stops sending, voltage and current drop to 0 after about 5 seconds instead of keeping the last values (#655)
+- `MSP_REBOOT` is answered with an error while armed, on serial ports and over telemetry; it restarted the board and stopped the motor (#644)
+- No endless restart after a firmware update on a board that still has its untouched default settings: when the stored version of a parameter group had changed, the new defaults were not written and every start reset the board again
 
 ## Flight Performance
 
@@ -68,6 +77,10 @@ throttle curve and headspeed before the first flight (#567).
 ### MSP2_GET_SRXL2_ESC_CONFIG / MSP2_SET_SRXL2_ESC_CONFIG
 
 - new, 0x5F16 / 0x5F17: the SRXL2 ESC settings (`pg/srxl2_esc.h`): payload version (U8, 1), `throttle_rate_hz` (U16), `telem_interval_frames` (U8), `motor2_channel` (U8, 0 = off, 2..32); the SET variant takes the same fields without the version byte. The throttle rate is applied through `motor_pwm_rate`, which the driver follows and adopts at runtime (capped at 250 Hz while the ESC is active), so GET returns the rate in effect; the other two are read at driver init and need a save and reboot (#537)
+
+### MSP2_GET_AUX_CHANNEL_NAMES / MSP2_SET_AUX_CHANNEL_NAME
+
+- new, 0x5F1A / 0x5F1B: the AUX channel names. GET returns the channel count (U8, 13), the name length (U8, 12), then 12 zero-padded ASCII bytes per channel. SET takes the channel (U8, 0 = AUX1) and up to 12 bytes of name; no bytes clears it. A longer name, a character outside printable ASCII, a `#` or a `?` is refused
 
 ### MSP_PID_PROFILE / MSP_SET_PID_PROFILE
 
